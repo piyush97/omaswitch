@@ -2,6 +2,12 @@
 
 All notable changes to OmaSwitch. Versions match `manifest.json` and the [GitHub releases](https://github.com/piyush97/omaswitch/releases).
 
+## [2.0.2] - 2026-11-30
+
+### Fixed
+
+- Defer and coalesce window-list refreshes until Hyprland event handlers return, including updates triggered by OCR resets. Capture cleanup remains immediate; queued refreshes do nothing after the switcher closes. This addresses a suspected Qt delegate-model crash path, not a confirmed cause of the reported SIGSEGV. ([#33](https://github.com/piyush97/omaswitch/issues/33))
+
 ## [2.0.1] — 2026-11-24
 
 ### Added
