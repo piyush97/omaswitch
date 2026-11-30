@@ -112,6 +112,14 @@ Item {
     rebuildRows()
   }
 
+  // Leave Hyprland's socket/model handlers before rebuilding delegates.
+  // A stable callback lets Qt.callLater coalesce raw, topology and OCR events.
+  function refreshAfterEvents() {
+    if (!root.opened) return
+    root.refresh()
+    ocrIndexer.beginOcrIndex()
+  }
+
   // Read the omit list (an `omit` or `exclude` array of patterns) from the
   // config file and compile each to a case-insensitive regex.
   function reloadOmit() {
@@ -357,15 +365,11 @@ Item {
     function onObjectInsertedPost() {
       if (root.opened) {
         ocrIndexer.reset()
-        root.refresh()
-        ocrIndexer.beginOcrIndex()
+        Qt.callLater(root.refreshAfterEvents)
       }
     }
     function onObjectRemovedPost() {
-      if (root.opened) {
-        root.refresh()
-        ocrIndexer.beginOcrIndex()
-      }
+      if (root.opened) Qt.callLater(root.refreshAfterEvents)
     }
   }
 
@@ -389,7 +393,7 @@ Item {
       if (!root.opened) return
       if (name === "activewindow" || name === "closewindow" || name === "openwindow" ||
           name === "workspace" || name === "movewindow" || name.indexOf("windowtitle") === 0) {
-        root.refresh()
+        Qt.callLater(root.refreshAfterEvents)
       }
     }
   }
@@ -422,7 +426,7 @@ Item {
     query: root.filterText
     enabled: root.opened && pluginSettings.values.contentSearch
     onEnabledChanged: if (!enabled) reset()
-    onTextByAddressChanged: root.rebuildRows()
+    onTextByAddressChanged: if (root.opened) Qt.callLater(root.refreshAfterEvents)
   }
 
   PluginSettings {

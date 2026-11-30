@@ -60,6 +60,79 @@ test('an omitted focused window makes Alt+Tab start at the first row', () => {
   assert.match(qml, /root\.selectedIndex = direction < 0 \? root\.rows\.length - 1 : firstTarget/)
 })
 
+test('Hyprland bursts defer list updates until after event delivery (#33)', () => {
+  const vm = require('node:vm')
+  const pending = new Set()
+  const calls = []
+  const root = { opened: true, mruAddresses: [], pendingMruPromotions: [] }
+  const context = vm.createContext({
+    root, Model: require('../Model.js'),
+    // Qt.callLater coalesces calls only when given the same function object.
+    Qt: { callLater(callback) { pending.add(callback) } },
+    mruSeedProcess: { running: true },
+    previewPane: { release(source) { calls.push(['release', source]) } },
+    ocrIndexer: {
+      reset() { calls.push('reset'); context.ocrChanged() },
+      beginOcrIndex() { calls.push('ocr') }
+    }
+  })
+  for (const [fn] of qml.matchAll(/^  function \w+\([^)]*\) \{[\s\S]*?^  \}/gm)) {
+    const name = fn.match(/function (\w+)/)[1]
+    root[name] = vm.runInContext('(' + fn + ')', context)
+  }
+  root.refresh = () => { calls.push('refresh'); root.rebuildRows() }
+  root.rebuildRows = () => calls.push('rows')
+  root.applyPendingFocus = () => { calls.push('focus'); root.pendingFocus = null }
+  for (const name of ['onRawEvent', 'onObjectInsertedPost', 'onObjectRemovedPre', 'onObjectRemovedPost']) {
+    const fn = qml.match(new RegExp('^    function ' + name + '\\([^)]*\\) \\{[\\s\\S]*?^    \\}', 'm'))
+    assert.ok(fn, name)
+    vm.runInContext(fn[0], context)
+  }
+  const ocrChanged = qml.match(/^    onTextByAddressChanged: (.+)$/m)
+  assert.ok(ocrChanged)
+  context.ocrChanged = vm.runInContext('(function() { ' + ocrChanged[1] + ' })', context)
+  const flush = () => {
+    const callbacks = [...pending]
+    pending.clear()
+    callbacks.forEach(callback => callback())
+  }
+  const events = ['activewindow', 'closewindow', 'openwindow', 'workspace', 'movewindow', 'windowtitle', 'windowtitlev2']
+  const triggers = events.map(name => () => context.onRawEvent({ name }))
+  triggers.push(() => context.onObjectInsertedPost(), () => context.onObjectRemovedPost(), () => context.ocrChanged())
+  for (const trigger of triggers) {
+    calls.length = 0
+    trigger()
+    trigger()
+    assert.equal(calls.includes('refresh'), false, 'no list refresh inside an event handler')
+    assert.equal(calls.includes('rows'), false, 'OCR resets must not rebuild rows indirectly')
+    assert.equal(pending.size, 1, 'repeat events must reuse one deferred callback')
+    calls.length = 0
+    flush()
+    assert.deepEqual(calls, ['refresh', 'rows', 'ocr'])
+  }
+
+  calls.length = 0
+  const surface = {}
+  context.onObjectRemovedPre({ wayland: surface })
+  assert.deepEqual(calls, ['reset', ['release', surface]], 'release captures before the window is destroyed')
+  triggers.forEach(trigger => trigger())
+  assert.equal(pending.size, 1, 'mixed event bursts coalesce too')
+  calls.length = 0
+  root.opened = false
+  flush()
+  assert.deepEqual(calls, [], 'closing before delivery must not repopulate rows or restart OCR')
+  triggers.forEach(trigger => trigger())
+  flush()
+  assert.deepEqual(calls, [], 'closed overlays must not refresh')
+
+  context.onRawEvent({ name: 'activewindowv2', data: '0xabc' })
+  assert.deepEqual(root.mruAddresses, ['abc'], 'MRU tracking remains immediate while closed')
+  assert.deepEqual(root.pendingMruPromotions, ['abc'])
+  root.pendingFocus = { address: '0xabc' }
+  context.onRawEvent({ name: 'activewindowv2', data: '0xabc' })
+  assert.deepEqual(calls, ['focus'], 'post-unmap focus restoration must remain immediate')
+})
+
 test('a preview click focuses the window whose frame is on screen (#16)', () => {
   const vm = require('node:vm')
   const Model = require('../Model.js')
