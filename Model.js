@@ -21,10 +21,21 @@ function label(window) {
   return boundedText(window && window.title ? window.title : (appId(window) || "Untitled"))
 }
 
+function specialWorkspaceName(workspace) {
+  if (!workspace) return ""
+  var name = workspace.name ? String(workspace.name) : ""
+  if (workspace.id < 0 || (name && name.indexOf("special") !== -1))
+    return name ? name.replace(/^special:/, "") : String(workspace.id)
+  return ""
+}
+
 function detail(window) {
   if (!window) return ""
   var value = appId(window)
-  if (window.workspace) value += (value ? " · " : "") + "ws " + String(window.workspace.id)
+  if (window.workspace) {
+    var special = specialWorkspaceName(window.workspace)
+    value += (value ? " · " : "") + (special ? "special " + special : "ws " + String(window.workspace.id))
+  }
   return boundedText(value)
 }
 
@@ -34,7 +45,11 @@ function windowSnapshot(window) {
     address: String(window.address || ""),
     title: String(window.title || ""),
     activated: !!window.activated,
-    workspace: window.workspace ? { id: window.workspace.id } : null,
+    workspace: window.workspace
+      ? (window.workspace.name
+          ? { id: window.workspace.id, name: String(window.workspace.name) }
+          : { id: window.workspace.id })
+      : null,
     monitor: window.monitor ? { name: String(window.monitor.name || "") }
       : window.workspace && window.workspace.monitor ? { name: String(window.workspace.monitor.name || "") } : null,
     lastIpcObject: { class: appId(window), focusHistoryID: historyRank(window) }
@@ -128,6 +143,19 @@ function promoteAddress(values, address) {
   for (var i = 0; i < source.length; i++) {
     var candidate = addressKey(source[i])
     if (candidate && candidate !== key) result.push(candidate)
+    if (result.length >= 256) break
+  }
+  return result
+}
+
+function removeAddress(values, address) {
+  var key = addressKey(address)
+  var source = values && typeof values.slice === "function" ? values : []
+  if (!key) return source.slice()
+  var result = []
+  for (var i = 0; i < source.length; i++) {
+    var candidate = addressKey(source[i])
+    if (candidate && candidate !== key) result.push(candidate)
   }
   return result
 }
@@ -192,8 +220,39 @@ function filteredWindows(values, query, ocrTextByAddress) {
 
 function metadataMatches(window, q) {
   var metadata = String(window && window.title || "") + " " + appId(window)
-  if (window && window.workspace) metadata += " ws " + String(window.workspace.id)
+  if (window && window.workspace) {
+    metadata += " ws " + String(window.workspace.id)
+    if (window.workspace.name) metadata += " " + String(window.workspace.name)
+  }
   return fold(metadata).indexOf(q) !== -1
+}
+
+function isPrintableInput(text) {
+  var value = String(text || "")
+  if (!value) return false
+  for (var i = 0; i < value.length; i++) {
+    var code = value.charCodeAt(i)
+    if (code < 32 || code === 127 || (code >= 0x80 && code <= 0x9f)) return false
+  }
+  return true
+}
+
+function prioritizeOcrAddresses(windows, query, scanned, indexed) {
+  var source = windows && typeof windows.slice === "function" ? windows : []
+  var q = fold(String(query || "").trim())
+  var seen = {}
+  var unmatched = []
+  var matched = []
+  for (var i = 0; i < source.length; i++) {
+    var w = source[i]
+    var key = addressKey(w)
+    if (!key || seen[key]) continue
+    if ((scanned && scanned[key]) || (indexed && indexed[key] !== undefined)) continue
+    seen[key] = true
+    if (q && metadataMatches(w, q)) matched.push(key)
+    else unmatched.push(key)
+  }
+  return unmatched.concat(matched)
 }
 
 function ocrEntry(ocrByAddress, window) {
@@ -267,6 +326,16 @@ function ocrHighlights(window, query, ocrByAddress) {
 // Hyprland. Lua hl.dsp.focus does not raise, so a floating window could gain
 // focus while staying behind others; raise it as a click would.
 // Returns null when the compositor has not reported an address yet.
+function focusDispatches(window) {
+  var address = normalizeAddress(window && window.address)
+  if (!address) return []
+  var selector = "window = 'address:" + address + "'"
+  return [
+    "hl.dsp.focus({ " + selector + " })",
+    "hl.dsp.window.alter_zorder({ mode = 'top', " + selector + " })"
+  ]
+}
+
 function focusCommand(window) {
   var address = normalizeAddress(window && window.address)
   if (!address) return null
@@ -379,8 +448,9 @@ function displayRows(windows, opts) {
     var wsWindows = byWorkspace[id]
     if (wsWindows.length === 0) continue
     var headerLabel = "Workspace " + id
-    if (id < 0 || (wsWindows[0].workspace.name && wsWindows[0].workspace.name.indexOf("special") !== -1)) {
-      headerLabel = "Special " + (wsWindows[0].workspace.name || id)
+    var special = specialWorkspaceName(wsWindows[0].workspace)
+    if (special) {
+      headerLabel = "Special " + special
     }
     rows.push({ kind: "header", workspaceId: id, label: headerLabel })
     for (var m = 0; m < wsWindows.length; m++) {
@@ -507,6 +577,7 @@ if (typeof module !== "undefined") module.exports = {
   ocrHighlights: ocrHighlights,
   addressKey: addressKey,
   promoteAddress: promoteAddress,
+  removeAddress: removeAddress,
   addressesByHistory: addressesByHistory,
   isCurrent: isCurrent,
   historyRank: historyRank,
@@ -514,6 +585,9 @@ if (typeof module !== "undefined") module.exports = {
   managedWindows: managedWindows,
   sortedWindows: sortedWindows,
   filteredWindows: filteredWindows,
+  isPrintableInput: isPrintableInput,
+  prioritizeOcrAddresses: prioritizeOcrAddresses,
+  focusDispatches: focusDispatches,
   focusCommand: focusCommand,
   scopedWindows: scopedWindows,
   excluded: excluded,

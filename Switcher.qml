@@ -37,7 +37,7 @@ Item {
         monitorName: Hyprland.focusedMonitor?.name
       })
   onCandidatesChanged: {
-    if (!root.opened) return
+    if (!root.opened || root.refreshing) return
     root.rebuildRows()
     ocrIndexer.beginOcrIndex()
   }
@@ -51,6 +51,8 @@ Item {
   property var rows: []
   property var omitPatterns: []
   property bool focusedOmitted: false
+  property bool refreshing: false
+  property var iconCache: ({})
 
   readonly property int headerHeight: Math.max(Style.space(34), Style.font.title + Style.spacing.controlPaddingY * 2)
   readonly property int rowHeight: Math.max(Style.space(48), Style.font.body + Style.font.caption + Style.spacing.rowPaddingX * 2)
@@ -97,18 +99,24 @@ Item {
 
   function setFilter(value) {
     filterText = value
+    if (value && root.cycleMode) root.cycleMode = false
     selectedIndex = -1
     rebuildRows()
   }
 
   function refresh() {
-    var sorted = Model.sortedWindows(Model.managedWindows(Hyprland.toplevels.values), root.mruAddresses)
-    root.focusedOmitted = sorted.some(function(window) {
-      return Model.isCurrent(window) && Model.excluded(window, root.omitPatterns)
-    })
-    allWindows = sorted
-      .filter(function(window) { return !Model.excluded(window, root.omitPatterns) })
-      .map(Model.windowSnapshot)
+    root.refreshing = true
+    try {
+      var sorted = Model.sortedWindows(Model.managedWindows(Hyprland.toplevels.values), root.mruAddresses)
+      root.focusedOmitted = sorted.some(function(window) {
+        return Model.isCurrent(window) && Model.excluded(window, root.omitPatterns)
+      })
+      allWindows = sorted
+        .filter(function(window) { return !Model.excluded(window, root.omitPatterns) })
+        .map(Model.windowSnapshot)
+    } finally {
+      root.refreshing = false
+    }
     rebuildRows()
   }
 
@@ -118,6 +126,11 @@ Item {
     if (!root.opened) return
     root.refresh()
     ocrIndexer.beginOcrIndex()
+  }
+
+  function refreshAfterOcr() {
+    if (!root.opened) return
+    root.rebuildRows()
   }
 
   // Read the omit list (an `omit` or `exclude` array of patterns) from the
@@ -159,33 +172,48 @@ Item {
   }
 
   function iconSource(window) {
+    var id = Model.appId(window)
+    if (id && root.iconCache[id] !== undefined) return root.iconCache[id]
     var entries = DesktopEntries.applications.values || []
     var entry = Model.desktopEntryForWindow(window, entries)
     var library = root.shell ? root.shell.appLibrary : null
+    var resolved = ""
     if (entry && library && typeof library.iconSource === "function")
-      return library.iconSource(entry.icon)
-    if (entry && entry.icon) {
-      var entryIcon = Quickshell.iconPath(String(entry.icon), true)
-      if (entryIcon) return entryIcon
-    }
-    var appIcon = Quickshell.iconPath(Model.appId(window), true)
-    if (appIcon) return appIcon
-    return Quickshell.iconPath("application-x-executable", true)
+      resolved = library.iconSource(entry.icon)
+    else if (entry && entry.icon)
+      resolved = Quickshell.iconPath(String(entry.icon), true) || ""
+    if (!resolved && id)
+      resolved = Quickshell.iconPath(id, true) || ""
+    if (!resolved)
+      resolved = Quickshell.iconPath("application-x-executable", true)
+    if (id) root.iconCache[id] = resolved
+    return resolved
+  }
+
+  Connections {
+    target: DesktopEntries.applications
+    function onValuesChanged() { root.iconCache = ({}) }
   }
 
   // Selection waiting to be applied once this overlay is gone. See focusSelected().
   property var pendingFocus: null
+  property var pendingMoveWorkspace: null
 
   function applyPendingFocus() {
     var window = root.pendingFocus
+    var moveWorkspace = root.pendingMoveWorkspace
     if (!window) return
     root.pendingFocus = null
+    root.pendingMoveWorkspace = null
     pendingFocusBackstop.stop()
     if (!Model.windowForAddress(Hyprland.toplevels.values, window.address)) return
-    var command = Model.focusCommand(window)
-    if (command) {
-      Quickshell.execDetached(["sh", "-c", command])
+    if (moveWorkspace !== null) {
+      var moveCommand = Model.moveHereLua(window, moveWorkspace)
+      if (moveCommand) Hyprland.dispatch(moveCommand)
     }
+    var dispatches = Model.focusDispatches(window)
+    for (var i = 0; i < dispatches.length; i++)
+      Hyprland.dispatch(dispatches[i])
   }
 
   // Backstop only: if the compositor emits no restore -- nothing was focused
@@ -211,6 +239,7 @@ Item {
   function focusSelected() {
     var window = selectedWindow
     if (!window) return root.dismiss()
+    root.pendingMoveWorkspace = null
     root.pendingFocus = window
     root.dismiss()
     pendingFocusBackstop.restart()
@@ -221,6 +250,7 @@ Item {
   function focusPreviewSource(source) {
     var window = Model.windowForSource(Hyprland.toplevels.values, source)
     if (!window) return root.focusSelected()
+    root.pendingMoveWorkspace = null
     root.pendingFocus = Model.windowSnapshot(window)
     root.dismiss()
     pendingFocusBackstop.restart()
@@ -251,10 +281,11 @@ Item {
   function moveSelectedHere() {
     var workspace = Hyprland.focusedWorkspace
     if (!workspace || !selectedToplevel) return
-    var command = Model.moveHereLua(selectedWindow, workspace.id)
-    if (!command) return
-    Hyprland.dispatch(command)
-    focusSelected()
+    if (!Model.moveHereLua(selectedWindow, workspace.id)) return
+    root.pendingMoveWorkspace = workspace.id
+    root.pendingFocus = selectedWindow
+    root.dismiss()
+    pendingFocusBackstop.restart()
   }
 
   function jump(number) {
@@ -295,6 +326,7 @@ Item {
     root.openGeneration++
     var generation = root.openGeneration
     root.pendingFocus = null
+    root.pendingMoveWorkspace = null
     pendingFocusBackstop.stop()
     previewPane.resetPreview()
     ocrIndexer.reset()
@@ -358,15 +390,15 @@ Item {
   Connections {
     target: Hyprland.toplevels
     function onObjectRemovedPre(window) {
-      ocrIndexer.reset()
+      ocrIndexer.evict(window)
+      root.mruAddresses = Model.removeAddress(root.mruAddresses, window)
+      if (mruSeedProcess.running)
+        root.pendingMruPromotions = Model.removeAddress(root.pendingMruPromotions, window)
       var source = window ? window.wayland : null
       previewPane.release(source)
     }
     function onObjectInsertedPost() {
-      if (root.opened) {
-        ocrIndexer.reset()
-        Qt.callLater(root.refreshAfterEvents)
-      }
+      if (root.opened) Qt.callLater(root.refreshAfterEvents)
     }
     function onObjectRemovedPost() {
       if (root.opened) Qt.callLater(root.refreshAfterEvents)
@@ -389,6 +421,11 @@ Item {
           root.applyPendingFocus()
           return
         }
+      } else if (name === "closewindow") {
+        var closedAddress = event ? String(event.data || "") : ""
+        root.mruAddresses = Model.removeAddress(root.mruAddresses, closedAddress)
+        if (mruSeedProcess.running)
+          root.pendingMruPromotions = Model.removeAddress(root.pendingMruPromotions, closedAddress)
       }
       if (!root.opened) return
       if (name === "activewindow" || name === "closewindow" || name === "openwindow" ||
@@ -426,7 +463,7 @@ Item {
     query: root.filterText
     enabled: root.opened && pluginSettings.values.contentSearch
     onEnabledChanged: if (!enabled) reset()
-    onTextByAddressChanged: if (root.opened) Qt.callLater(root.refreshAfterEvents)
+    onTextByAddressChanged: if (root.opened) Qt.callLater(root.refreshAfterOcr)
   }
 
   PluginSettings {
@@ -601,7 +638,7 @@ Item {
         } else if (root.helpOpen) {
           event.accepted = true
         } else if (event.key >= Qt.Key_1 && event.key <= Qt.Key_9 &&
-                   (event.modifiers === Qt.AltModifier || (root.cycleMode && event.modifiers === Qt.NoModifier))) {
+                   (event.modifiers === Qt.AltModifier || (root.cycleMode && !root.filterText && event.modifiers === Qt.NoModifier))) {
           root.jump(event.key - Qt.Key_0)
           event.accepted = true
         } else if (event.modifiers === Qt.ControlModifier && event.key === Qt.Key_W) {
@@ -622,7 +659,7 @@ Item {
         } else if (Util.editsFilter(event, root.filterText)) {
           root.setFilter(Util.editedFilter(event, root.filterText))
           event.accepted = true
-        } else if (event.text && event.text.length === 1 && event.text.charCodeAt(0) >= 32 && event.text.charCodeAt(0) !== 127 && (event.modifiers === Qt.NoModifier || event.modifiers === Qt.ShiftModifier)) {
+        } else if (!(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) && Model.isPrintableInput(event.text)) {
           root.setFilter(root.filterText + event.text)
           event.accepted = true
         }

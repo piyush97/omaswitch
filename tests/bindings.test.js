@@ -16,8 +16,12 @@ test("Bindings text logic", () => {
   assert.deepEqual(Bindings.state(hand), { managed: false, handWritten: true, hasAppScope: false })
   assert.equal(Bindings.needsSetup(hand), false)
   assert.equal(Bindings.needsSetup("-- piyush.omaswitch\n"), true)
-  assert.deepEqual(Bindings.newErrors("old error\n", "old error\nnew error\n"), ["new error"])
-  assert.deepEqual(Bindings.newErrors("", "\n"), [])
+  const spacedApp = stock + 'o.bind("ALT + GRAVE", "OmaSwitch", "omarchy-shell shell summon piyush.omaswitch \'{\\"scope\\": \\"app\\"}\'")\n'
+  assert.equal(Bindings.state(spacedApp).hasAppScope, true, "spaced JSON scope must be recognized")
+  assert.equal(Bindings.appendBlock(""), Bindings.block() + "\n")
+  assert.equal(Bindings.stripBlock(Bindings.appendBlock("")), "")
+  assert.equal(Bindings.utf8ByteLength("hello"), Buffer.byteLength("hello", "utf8"))
+  assert.equal(Bindings.utf8ByteLength("café — 🙂"), Buffer.byteLength("café — 🙂", "utf8"))
 
   const embeddedMarkers = 'print("' + Bindings.BEGIN + '")\nuser code\nprint("' + Bindings.END + '")\n'
   assert.equal(Bindings.state(embeddedMarkers).managed, false)

@@ -14,7 +14,6 @@ ListView {
   property string query
   property string emptyText
   signal activated(int index)
-  signal hovered(int index)
 
   model: rows
   clip: true

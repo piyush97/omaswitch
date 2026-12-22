@@ -17,6 +17,7 @@ QtObject {
   readonly property bool searching: ocrAddress !== "" || ocrQueue.length > 0 || ocrProcess.active
 
   property var ocrTextByAddress: ({})
+  property var scannedAddresses: ({})
   property var ocrQueue: []
   property string ocrAddress: ""
   property int ocrGeneration: 0
@@ -56,16 +57,37 @@ QtObject {
   function reset() {
     root.cancelOcrIndex()
     root.ocrTextByAddress = ({})
+    root.scannedAddresses = ({})
+  }
+
+  function evict(address) {
+    var key = Model.addressKey(address)
+    if (!key) return
+    if (root.ocrQueue.indexOf(key) !== -1)
+      root.ocrQueue = root.ocrQueue.filter(function(item) { return item !== key })
+    if (root.scannedAddresses[key]) delete root.scannedAddresses[key]
+    if (root.ocrTextByAddress[key] !== undefined) {
+      var next = Object.assign({}, root.ocrTextByAddress)
+      delete next[key]
+      root.ocrTextByAddress = next
+    }
+    if (root.ocrAddress === key) {
+      root.ocrGeneration++
+      root.ocrAddress = ""
+      root.ocrWindow = null
+      root.ocrGrabPending = false
+      ocrCaptureTimeout.stop()
+      if (ocrProcess.running) ocrProcess.signal(15)
+      if (root.ocrImagePath) Quickshell.execDetached(["rm", "-f", root.ocrImagePath])
+      root.ocrImagePath = ""
+      if (root.enabled && root.query.trim().length >= 3 && !ocrProcess.active)
+        Qt.callLater(root.startNextOcr)
+    }
   }
 
   function beginOcrIndex() {
     if (!enabled || root.query.trim().length < 3 || root.searching) return
-    var queue = []
-    for (var i = 0; i < root.windows.length; i++) {
-      var key = Model.addressKey(root.windows[i])
-      if (key && root.ocrTextByAddress[key] === undefined) queue.push(key)
-    }
-    root.ocrQueue = queue
+    root.ocrQueue = Model.prioritizeOcrAddresses(root.windows, root.query, root.scannedAddresses, root.ocrTextByAddress)
     root.startNextOcr()
   }
 
@@ -155,6 +177,7 @@ QtObject {
     root.ocrWindow = null
     root.ocrGrabPending = false
     root.ocrImagePath = ""
+    root.scannedAddresses[address] = true
     var value = Model.parseOcrTsv(text)
     if (value.text.trim() !== "") {
       var next = Object.assign({}, root.ocrTextByAddress)
