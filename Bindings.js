@@ -64,7 +64,7 @@ function state(text) {
     if (trimmed.indexOf("--") === 0) {
       continue
     }
-    if (trimmed.indexOf('"scope":"app"') !== -1 || trimmed.indexOf('\\"scope\\":\\"app\\"') !== -1) {
+    if (/\\?"scope\\?"\s*:\s*\\?"app\\?"/.test(trimmed)) {
       hasAppScope = true
       break
     }
@@ -95,8 +95,12 @@ function appendBlock(text) {
     return text
   }
 
+  if (text.length === 0) {
+    return block() + "\n"
+  }
+
   var lineEnding = detectLineEnding(text)
-  var needsTrailing = text.length === 0 || text[text.length - 1] !== "\n"
+  var needsTrailing = text[text.length - 1] !== "\n"
 
   var result = text
   if (needsTrailing) {
@@ -175,34 +179,26 @@ function stripBlock(text) {
   return result
 }
 
-function newErrors(before, after) {
-  var beforeLines = before.split("\n").map(function(l) {
-    return l.replace(/^\s+|\s+$/g, "")
-  }).filter(function(l) {
-    return l.length > 0
-  })
-
-  var afterLines = after.split("\n").map(function(l) {
-    return l.replace(/^\s+|\s+$/g, "")
-  }).filter(function(l) {
-    return l.length > 0
-  })
-
-  var result = []
-  for (var i = 0; i < afterLines.length; i++) {
-    var found = false
-    for (var j = 0; j < beforeLines.length; j++) {
-      if (afterLines[i] === beforeLines[j]) {
-        found = true
-        break
+function utf8ByteLength(text) {
+  var value = String(text || "")
+  var bytes = 0
+  for (var i = 0; i < value.length; i++) {
+    var code = value.charCodeAt(i)
+    if (code <= 0x7f) bytes += 1
+    else if (code <= 0x7ff) bytes += 2
+    else if (code >= 0xd800 && code <= 0xdbff && i + 1 < value.length) {
+      var next = value.charCodeAt(i + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4
+        i++
+      } else {
+        bytes += 3
       }
-    }
-    if (!found) {
-      result.push(afterLines[i])
+    } else {
+      bytes += 3
     }
   }
-
-  return result
+  return bytes
 }
 
 function appScopeLine() {
@@ -223,6 +219,6 @@ if (typeof module !== "undefined") module.exports = {
   needsSetup: needsSetup,
   appendBlock: appendBlock,
   stripBlock: stripBlock,
-  newErrors: newErrors,
+  utf8ByteLength: utf8ByteLength,
   appScopeLine: appScopeLine
 }

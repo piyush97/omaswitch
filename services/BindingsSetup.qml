@@ -28,7 +28,9 @@ QtObject {
     streamDone = false
     exitDone = false
     awaitingExit = true
-    update.command = ["bash", script, path, original, next]
+    update.payload = original + next
+    update.stdinEnabled = true
+    update.command = ["bash", script, path, String(Bindings.utf8ByteLength(original))]
     update.running = true
   }
 
@@ -56,6 +58,14 @@ QtObject {
 
   property Process runner: Process {
     id: update
+    property string payload: ""
+    onStarted: {
+      if (stdinEnabled) {
+        write(payload)
+        payload = ""
+        stdinEnabled = false
+      }
+    }
     stderr: StdioCollector {
       id: updateErrors
       onStreamFinished: { root.streamDone = true; root.finish() }

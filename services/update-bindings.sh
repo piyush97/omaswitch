@@ -1,23 +1,34 @@
 #!/usr/bin/env bash
 # Inputs are data, not shell code. Replace only the file the user reviewed.
+# Expects: update-bindings.sh <path> <orig_bytes>, with stdin = original + updated.
 set -eu
 path=$1
-original=$2
-updated=$3
+orig_bytes=$2
 fail() { printf '%s\n' "$*" >&2; exit 1; }
+[[ $orig_bytes =~ ^[0-9]+$ ]] || fail 'Invalid byte length for bindings update.'
 path=$(realpath -e -- "$path") || fail 'Bindings file not found.'
 [[ -f $path ]] || fail 'Bindings file is not a regular file.'
-exec {lock}>"$path.omaswitch.lock"
+runtime_dir=${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}
+mkdir -p -- "$runtime_dir"
+lock_key=$(printf '%s' "$path" | sha256sum | cut -d' ' -f1)
+exec {lock}>"$runtime_dir/omaswitch-bindings-$lock_key.lock"
 flock -n "$lock" || fail 'Another OmaSwitch binding change is running.'
-cmp -s -- "$path" <(printf '%s' "$original") || fail 'Bindings changed on disk. Review them and try again.'
+stdin_file=$(mktemp -- "$runtime_dir/omaswitch-stdin-XXXXXX")
+orig_file=$(mktemp -- "$runtime_dir/omaswitch-orig-XXXXXX")
+upd_file=$(mktemp -- "$runtime_dir/omaswitch-upd-XXXXXX")
+stage=""
+trap 'rm -f -- "$stage" "$stdin_file" "$orig_file" "$upd_file"' EXIT
+cat > "$stdin_file"
+head -c "$orig_bytes" "$stdin_file" > "$orig_file"
+tail -c "+$((orig_bytes + 1))" "$stdin_file" > "$upd_file"
+cmp -s -- "$path" "$orig_file" || fail 'Bindings changed on disk. Review them and try again.'
 before=$(hyprctl configerrors) || fail 'Could not read current Hyprland configuration errors.'
 backup=$(mktemp -- "$path.omaswitch-$(date +%Y%m%d-%H%M%S)-XXXXXX.bak")
 cp -p -- "$path" "$backup" || fail 'Could not back up bindings. No changes made.'
-cmp -s -- "$backup" <(printf '%s' "$original") || fail 'Bindings changed during setup. No changes made.'
+cmp -s -- "$backup" "$orig_file" || fail 'Bindings changed during setup. No changes made.'
 stage=$(mktemp -- "$path.omaswitch-XXXXXX")
-trap 'rm -f -- "$stage"' EXIT
 cp -p -- "$backup" "$stage"
-printf '%s' "$updated" > "$stage"
+cat -- "$upd_file" > "$stage"
 cmp -s -- "$path" "$backup" || fail 'Bindings changed during setup. No changes made.'
 mv -fT -- "$stage" "$path"
 if hyprctl reload >/dev/null && after=$(hyprctl configerrors); then
@@ -29,7 +40,7 @@ if hyprctl reload >/dev/null && after=$(hyprctl configerrors); then
 else
   errors='Could not reload or validate the Hyprland configuration.'
 fi
-cmp -s -- "$path" <(printf '%s' "$updated") || fail "Bindings changed after setup. Not overwriting them. Backup: $backup"
+cmp -s -- "$path" "$upd_file" || fail "Bindings changed after setup. Not overwriting them. Backup: $backup"
 if ! cp -p -- "$backup" "$stage" || ! mv -fT -- "$stage" "$path"; then
   fail "Could not restore bindings. Restore this backup manually: $backup"
 fi

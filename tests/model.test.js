@@ -147,14 +147,14 @@ const vm = require("node:vm")
 const qml = fs.readFileSync(__dirname + "/../Switcher.qml", "utf8")
 const ocrIndexer = fs.readFileSync(__dirname + "/../services/OcrIndexer.qml", "utf8")
 assert.match(qml, /function setFilter\(value\) \{[^}]*\n  \}\s+function refresh\(\)/, "close the filter handler before declaring refresh")
-assert.match(qml, /onTextByAddressChanged:\s*if \(root\.opened\) Qt\.callLater\(root\.refreshAfterEvents\)/)
+assert.match(qml, /onTextByAddressChanged:\s*if \(root\.opened\) Qt\.callLater\(root\.refreshAfterOcr\)/)
 for (const event of ["Inserted", "Removed"])
   assert.match(qml, new RegExp(`onObject${event}Post\\(\\) [^}]*Qt\\.callLater\\(root\\.refreshAfterEvents\\)`))
 assert.match(qml, /function refreshAfterEvents\(\) \{\s*if \(!root\.opened\) return\s*root\.refresh\(\)\s*ocrIndexer\.beginOcrIndex\(\)/)
 assert.match(ocrIndexer, /onStreamFinished: \{\s*ocrProcess\.output = text\s*ocrProcess\.streamDone = true\s*ocrProcess\.maybeComplete\(\)/)
 assert.match(ocrIndexer, /visible: root\.enabled && root\.ocrCaptureSource !== null/)
 assert.match(qml, /\.map\(Model\.windowSnapshot\)/, "ListView rows must use scalar snapshots")
-assert.match(qml, /function refresh\(\) \{\s*var sorted = Model\.sortedWindows\(Model\.managedWindows\(Hyprland\.toplevels\.values\)[\s\S]*?allWindows = sorted\b/,
+assert.match(qml, /function refresh\(\) \{[\s\S]*?var sorted = Model\.sortedWindows\(Model\.managedWindows\(Hyprland\.toplevels\.values\)[\s\S]*?allWindows = sorted\b/,
   "rows must skip stale workspace-less toplevels")
 const previewQml = fs.readFileSync(__dirname + "/../components/PreviewPane.qml", "utf8")
 assert.match(qml, /onObjectRemovedPre\(window\)[^}]*previewPane\.release\(/)
@@ -180,8 +180,8 @@ assert.match(ocrIndexer, /omaswitch-ocr-" \+[\s\S]*?Date\.now\(\)[\s\S]*?Math\.r
   "each OCR capture must use a unique runtime-directory path")
 assert.match(ocrIndexer, /property int generation: -1[\s\S]*?property bool streamDone: false[\s\S]*?property bool exitedDone: false[\s\S]*?property bool active: false/,
   "OCR process reuse must wait for an immutable generation and both exit signals")
-assert.match(qml, /function onObjectRemovedPre\(window\) \{[\s\S]*?ocrIndexer\.reset\(\)/,
-  "window topology changes must clear cached OCR text before an address can be reused")
+assert.match(qml, /function onObjectRemovedPre\(window\) \{[\s\S]*?ocrIndexer\.evict\(window\)/,
+  "window removal must evict cached OCR text before an address can be reused")
 const grabHandler = ocrIndexer.match(/^  function grabOcrFrame\(\) \{[\s\S]*?^  \}/m)
 assert.ok(grabHandler)
 const captureContext = vm.createContext({
@@ -512,3 +512,60 @@ assert.equal(Model.excluded({ title: "Signal", wayland: { appId: "org.signal.des
 // Matching is against the class too (X11 windows have no wayland appId).
 assert.equal(Model.excluded({ title: "Notes", lastIpcObject: { class: "obsidian" } }, [/^obsidian$/i]), true)
 assert.equal(Model.excluded(null, [/^chromium$/i]), false)
+
+// --- special workspaces preserved in snapshots, details, headers, and search ---
+const specialLive = {
+  address: "0xspec",
+  title: "Terminal",
+  activated: false,
+  wayland: { appId: "kitty" },
+  workspace: { id: -98, name: "special:scratchpad" },
+  lastIpcObject: { focusHistoryID: 1 }
+}
+const specialSnap = Model.windowSnapshot(specialLive)
+assert.deepEqual(specialSnap.workspace, { id: -98, name: "special:scratchpad" })
+assert.equal(Model.detail(specialSnap), "kitty · special scratchpad")
+assert.equal(Model.displayRows([specialSnap], { group: true })[0].label, "Special scratchpad")
+assert.deepEqual(Model.filteredWindows([specialSnap], "scratchpad"), [specialSnap])
+
+// --- focusDispatches: direct Hyprland IPC focus + raise ---
+assert.deepEqual(Model.focusDispatches(target), [
+  "hl.dsp.focus({ window = 'address:0x55ea685ceda0' })",
+  "hl.dsp.window.alter_zorder({ mode = 'top', window = 'address:0x55ea685ceda0' })"
+])
+assert.deepEqual(Model.focusDispatches({}), [])
+assert.deepEqual(Model.focusDispatches({ address: "abc'; evil" }), [])
+
+// --- removeAddress and promoteAddress cap ---
+assert.deepEqual(Model.removeAddress(["aaa", "bbb", "ccc"], "0xbbb"), ["aaa", "ccc"])
+assert.deepEqual(Model.removeAddress(["aaa", "bbb"], null), ["aaa", "bbb"])
+const many = Array.from({ length: 300 }, (_, i) => i.toString(16))
+assert.equal(Model.promoteAddress(many, "0xdead").length, 256)
+assert.equal(Model.promoteAddress(many, "0xdead")[0], "dead")
+
+// --- isPrintableInput: ASCII, AltGr symbols, surrogate pairs, control chars ---
+assert.equal(Model.isPrintableInput("a"), true)
+assert.equal(Model.isPrintableInput("@"), true)
+assert.equal(Model.isPrintableInput("€"), true)
+assert.equal(Model.isPrintableInput("ü"), true)
+assert.equal(Model.isPrintableInput("🙂"), true)
+assert.equal(Model.isPrintableInput(""), false)
+assert.equal(Model.isPrintableInput("\n"), false)
+assert.equal(Model.isPrintableInput("\x7f"), false)
+assert.equal(Model.isPrintableInput("\x85"), false)
+
+// --- prioritizeOcrAddresses: skip scanned/indexed, unmatched metadata first ---
+const ocrWin1 = { address: "0x1", title: "Alpha", wayland: { appId: "term" } }
+const ocrWin2 = { address: "0x2", title: "Needle inside title", wayland: { appId: "term" } }
+const ocrWin3 = { address: "0x3", title: "Gamma", wayland: { appId: "term" } }
+const ocrWin4 = { address: "0x4", title: "Scanned empty", wayland: { appId: "term" } }
+const ocrWin5 = { address: "0x5", title: "Already indexed", wayland: { appId: "term" } }
+assert.deepEqual(
+  Model.prioritizeOcrAddresses(
+    [ocrWin2, ocrWin1, ocrWin4, ocrWin5, ocrWin3, ocrWin1],
+    "needle",
+    { "4": true },
+    { "5": { text: "cached", lines: [] } }
+  ),
+  ["1", "3", "2"]
+)

@@ -149,11 +149,11 @@ BorderSurface {
       z: root.activePreview === 0 ? 1 : 0
       opacity: root.activePreview === 0 ? 1 : 0
       captureSource: root.previewSourceA
-      live: root.opened && root.previewSourceA !== null
+      live: root.opened && root.previewSourceA !== null && (root.activePreview === 0 || root.pendingPreview === 0)
       paintCursor: false
       constraintSize: Qt.size(
-        Math.min(root.previewConstraintWidth, parent.width),
-        Math.min(root.previewConstraintHeight, parent.height))
+        Math.max(1, parent.width > 0 ? Math.min(root.previewConstraintWidth, parent.width) : root.previewConstraintWidth),
+        Math.max(1, parent.height > 0 ? Math.min(root.previewConstraintHeight, parent.height) : root.previewConstraintHeight))
       onHasContentChanged: if (hasContent) root.previewReady(0)
     }
 
@@ -163,11 +163,11 @@ BorderSurface {
       z: root.activePreview === 1 ? 1 : 0
       opacity: root.activePreview === 1 ? 1 : 0
       captureSource: root.previewSourceB
-      live: root.opened && root.previewSourceB !== null
+      live: root.opened && root.previewSourceB !== null && (root.activePreview === 1 || root.pendingPreview === 1)
       paintCursor: false
       constraintSize: Qt.size(
-        Math.min(root.previewConstraintWidth, parent.width),
-        Math.min(root.previewConstraintHeight, parent.height))
+        Math.max(1, parent.width > 0 ? Math.min(root.previewConstraintWidth, parent.width) : root.previewConstraintWidth),
+        Math.max(1, parent.height > 0 ? Math.min(root.previewConstraintHeight, parent.height) : root.previewConstraintHeight))
       onHasContentChanged: if (hasContent) root.previewReady(1)
     }
 
