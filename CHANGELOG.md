@@ -2,6 +2,13 @@
 
 All notable changes to OmaSwitch. Versions match `manifest.json` and the [GitHub releases](https://github.com/piyush97/omaswitch/releases).
 
+## [2.0.3] - 2026-12-30
+
+### Fixed
+
+- List windows minimized with `omarchy-hyprland-window-minimize` under the workspace they came from, marked "minimized", instead of under the special workspace.
+- Show "No preview available for this window" when a capture delivers no frame, instead of leaving the previous window's preview on screen.
+
 ## [2.0.2] - 2026-11-30
 
 ### Fixed

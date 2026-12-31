@@ -15,6 +15,8 @@ BorderSurface {
   property int previewConstraintHeight: 360
 
   property bool previewAvailable: false
+  // The selected window delivered no frame (some off-screen windows never do).
+  property bool previewFailed: false
   property Toplevel previewSourceA: null
   property Toplevel previewSourceB: null
   property int activePreview: -1
@@ -42,6 +44,7 @@ BorderSurface {
     root.previewSourceB = null
     root.activePreview = -1
     root.previewAvailable = false
+    root.previewFailed = false
   }
 
   Timer {
@@ -50,6 +53,8 @@ BorderSurface {
     onTriggered: {
       var source = root.pendingPreview === 0 ? root.previewSourceA : root.previewSourceB
       root.cancelPendingPreview()
+      // The last good frame stays buffered but hidden: it is another window's.
+      if (root.previewTarget === source) root.previewFailed = true
       if (root.opened && root.previewTarget && root.previewTarget !== source) {
         Qt.callLater(function() {
           if (root.opened) root.queuePreview(root.previewTarget)
@@ -60,6 +65,7 @@ BorderSurface {
 
   function queuePreview(source) {
     if (!root.opened || !source) return
+    root.previewFailed = false
 
     // Already showing the requested source.
     if (root.activePreview === 0 && root.previewSourceA === source) return
@@ -147,7 +153,7 @@ BorderSurface {
       id: previewViewA
       anchors.centerIn: parent
       z: root.activePreview === 0 ? 1 : 0
-      opacity: root.activePreview === 0 ? 1 : 0
+      opacity: root.activePreview === 0 && !root.previewFailed ? 1 : 0
       captureSource: root.previewSourceA
       live: root.opened && root.previewSourceA !== null && (root.activePreview === 0 || root.pendingPreview === 0)
       paintCursor: false
@@ -161,7 +167,7 @@ BorderSurface {
       id: previewViewB
       anchors.centerIn: parent
       z: root.activePreview === 1 ? 1 : 0
-      opacity: root.activePreview === 1 ? 1 : 0
+      opacity: root.activePreview === 1 && !root.previewFailed ? 1 : 0
       captureSource: root.previewSourceB
       live: root.opened && root.previewSourceB !== null && (root.activePreview === 1 || root.pendingPreview === 1)
       paintCursor: false
@@ -171,13 +177,24 @@ BorderSurface {
       onHasContentChanged: if (hasContent) root.previewReady(1)
     }
 
+    Text {
+      anchors.centerIn: parent
+      visible: root.previewFailed
+      text: "No preview available for this window"
+      color: Commons.Color.menu.text
+      opacity: 0.6
+      font.family: Style.font.family
+      font.pixelSize: Style.font.body
+    }
+
     // Clicking the frame commits the window it shows, which can briefly
     // differ from the selected row while a retarget is in flight.
     MouseArea {
       anchors.fill: parent
       z: 3
       cursorShape: Qt.PointingHandCursor
-      onClicked: root.previewClicked(root.activePreview === 1 ? root.previewSourceB
+      onClicked: if (root.previewFailed) root.previewClicked(null)
+        else root.previewClicked(root.activePreview === 1 ? root.previewSourceB
         : root.activePreview === 0 ? root.previewSourceA : null)
     }
 
