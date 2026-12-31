@@ -113,7 +113,7 @@ Item {
       })
       allWindows = sorted
         .filter(function(window) { return !Model.excluded(window, root.omitPatterns) })
-        .map(Model.windowSnapshot)
+        .map(function(window) { return Model.windowSnapshot(window, root.minimizedOrigins) })
     } finally {
       root.refreshing = false
     }
@@ -207,6 +207,8 @@ Item {
     root.pendingMoveWorkspace = null
     pendingFocusBackstop.stop()
     if (!Model.windowForAddress(Hyprland.toplevels.values, window.address)) return
+    // Picking a minimized window restores it to the workspace it is listed under.
+    if (moveWorkspace === null && window.minimized) moveWorkspace = window.workspace.id
     if (moveWorkspace !== null) {
       var moveCommand = Model.moveHereLua(window, moveWorkspace)
       if (moveCommand) Hyprland.dispatch(moveCommand)
@@ -251,7 +253,7 @@ Item {
     var window = Model.windowForSource(Hyprland.toplevels.values, source)
     if (!window) return root.focusSelected()
     root.pendingMoveWorkspace = null
-    root.pendingFocus = Model.windowSnapshot(window)
+    root.pendingFocus = Model.windowSnapshot(window, root.minimizedOrigins)
     root.dismiss()
     pendingFocusBackstop.restart()
   }
@@ -323,6 +325,7 @@ Item {
       return
     }
 
+    originProcess.running = true
     root.openGeneration++
     var generation = root.openGeneration
     root.pendingFocus = null
@@ -427,10 +430,27 @@ Item {
         if (mruSeedProcess.running)
           root.pendingMruPromotions = Model.removeAddress(root.pendingMruPromotions, closedAddress)
       }
+      // Tracked while closed too, so the list opens already grouped.
+      if (name === "movewindow") originProcess.running = true
       if (!root.opened) return
       if (name === "activewindow" || name === "closewindow" || name === "openwindow" ||
           name === "workspace" || name === "movewindow" || name.indexOf("windowtitle") === 0) {
         Qt.callLater(root.refreshAfterEvents)
+      }
+    }
+  }
+
+  property var minimizedOrigins: ({})
+
+  Process {
+    id: originProcess
+    command: ["hyprctl", "clients", "-j"]
+    running: true
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        try { root.minimizedOrigins = Model.minimizedOrigins(JSON.parse(text)) } catch (e) { return }
+        if (root.opened) root.refresh()
       }
     }
   }

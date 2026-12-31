@@ -35,13 +35,30 @@ function detail(window) {
   if (window.workspace) {
     var special = specialWorkspaceName(window.workspace)
     value += (value ? " · " : "") + (special ? "special " + special : "ws " + String(window.workspace.id))
+    if (window.minimized) value += " · minimized"
   }
   return boundedText(value)
 }
 
+// Omarchy tags a window with the workspace it was minimized from. Maps address
+// to that workspace ID, from `hyprctl clients -j` output.
+function minimizedOrigins(clients) {
+  var result = {}
+  var source = clients && typeof clients.slice === "function" ? clients : []
+  for (var i = 0; i < source.length; i++) {
+    var tags = source[i] && source[i].tags || []
+    for (var j = 0; j < tags.length; j++) {
+      var match = /^omarchy-minimized-from-([1-9][0-9]*)\*?$/.exec(tags[j])
+      if (match) result[addressKey(source[i])] = Number(match[1])
+    }
+  }
+  return result
+}
+
 // ListView rows must not retain compositor-owned QObjects after a window closes.
-function windowSnapshot(window) {
-  return {
+// A minimized window with a known origin is reported on that workspace.
+function windowSnapshot(window, origins) {
+  var result = {
     address: String(window.address || ""),
     title: String(window.title || ""),
     activated: !!window.activated,
@@ -54,6 +71,12 @@ function windowSnapshot(window) {
       : window.workspace && window.workspace.monitor ? { name: String(window.workspace.monitor.name || "") } : null,
     lastIpcObject: { class: appId(window), focusHistoryID: historyRank(window) }
   }
+  var origin = origins && origins[addressKey(window)]
+  if (origin && result.workspace && result.workspace.name === "special:minimized") {
+    result.workspace = { id: origin }
+    result.minimized = true
+  }
+  return result
 }
 
 function windowForAddress(values, address) {
@@ -223,6 +246,7 @@ function metadataMatches(window, q) {
   if (window && window.workspace) {
     metadata += " ws " + String(window.workspace.id)
     if (window.workspace.name) metadata += " " + String(window.workspace.name)
+    if (window.minimized) metadata += " minimized"
   }
   return fold(metadata).indexOf(q) !== -1
 }
@@ -554,7 +578,7 @@ function moveHereLua(window, workspaceId) {
   var address = normalizeAddress(window && window.address)
   if (!address || !/^0x[0-9a-fA-F]+$/.test(address)) return null
   var currentWs = window && window.workspace && window.workspace.id
-  if (!Number.isSafeInteger(workspaceId) || currentWs === workspaceId) return null
+  if (!Number.isSafeInteger(workspaceId) || (currentWs === workspaceId && !window.minimized)) return null
   return "(function() hl.dispatch(hl.dsp.window.move({ workspace = '" + workspaceId + "', follow = false, window = 'address:" + address + "' })) end)"
 }
 
@@ -569,6 +593,7 @@ if (typeof module !== "undefined") module.exports = {
   appId: appId,
   label: label,
   detail: detail,
+  minimizedOrigins: minimizedOrigins,
   windowSnapshot: windowSnapshot,
   windowForAddress: windowForAddress,
   normalizedAppIdentity: normalizedAppIdentity,

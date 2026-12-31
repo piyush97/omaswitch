@@ -153,7 +153,7 @@ for (const event of ["Inserted", "Removed"])
 assert.match(qml, /function refreshAfterEvents\(\) \{\s*if \(!root\.opened\) return\s*root\.refresh\(\)\s*ocrIndexer\.beginOcrIndex\(\)/)
 assert.match(ocrIndexer, /onStreamFinished: \{\s*ocrProcess\.output = text\s*ocrProcess\.streamDone = true\s*ocrProcess\.maybeComplete\(\)/)
 assert.match(ocrIndexer, /visible: root\.enabled && root\.ocrCaptureSource !== null/)
-assert.match(qml, /\.map\(Model\.windowSnapshot\)/, "ListView rows must use scalar snapshots")
+assert.match(qml, /\.map\(function\(window\) \{ return Model\.windowSnapshot\(window, root\.minimizedOrigins\) \}\)/, "ListView rows must use scalar snapshots")
 assert.match(qml, /function refresh\(\) \{[\s\S]*?var sorted = Model\.sortedWindows\(Model\.managedWindows\(Hyprland\.toplevels\.values\)[\s\S]*?allWindows = sorted\b/,
   "rows must skip stale workspace-less toplevels")
 const previewQml = fs.readFileSync(__dirname + "/../components/PreviewPane.qml", "utf8")
@@ -569,3 +569,16 @@ assert.deepEqual(
   ),
   ["1", "3", "2"]
 )
+
+// --- minimized windows are listed under the workspace they came from ---
+const origins = Model.minimizedOrigins([{ address: "0xabc", tags: ["pop", "omarchy-minimized-from-2*"] }, { address: "0xdef", tags: [] }])
+assert.deepEqual(origins, { abc: 2 })
+const parked = { address: "abc", title: "Chat", workspace: { id: -98, name: "special:minimized" } }
+const restored = Model.windowSnapshot(parked, origins)
+assert.deepEqual(restored.workspace, { id: 2 })
+assert.equal(Model.displayRows([restored], { group: true })[0].label, "Workspace 2")
+assert.match(Model.detail(restored), /ws 2 · minimized$/)
+assert.deepEqual(Model.filteredWindows([restored], "minimized"), [restored])
+assert.match(Model.moveHereLua(restored, 2), /workspace = '2'/)
+assert.equal(Model.windowSnapshot(parked, {}).workspace.name, "special:minimized")
+assert.equal(Model.windowSnapshot({ address: "abc", workspace: { id: 3 } }, origins).workspace.id, 3)

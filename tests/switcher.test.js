@@ -75,6 +75,7 @@ test('Hyprland bursts defer list updates until after event delivery (#33)', () =
     // Qt.callLater coalesces calls only when given the same function object.
     Qt: { callLater(callback) { pending.add(callback) } },
     mruSeedProcess: { running: true },
+    originProcess: { running: false },
     previewPane: { release(source) { calls.push(['release', source]) } },
     ocrIndexer
   })
