@@ -582,3 +582,16 @@ assert.deepEqual(Model.filteredWindows([restored], "minimized"), [restored])
 assert.match(Model.moveHereLua(restored, 2), /workspace = '2'/)
 assert.equal(Model.windowSnapshot(parked, {}).workspace.name, "special:minimized")
 assert.equal(Model.windowSnapshot({ address: "abc", workspace: { id: 3 } }, origins).workspace.id, 3)
+
+// --- a selection with no frame must not show the previous window's ---
+root.resetPreview()
+root.previewTarget = "shown"
+root.queuePreview(root.previewTarget)
+root.previewReady(0)
+root.previewTarget = "blank"
+root.queuePreview(root.previewTarget)
+vm.runInContext(timeoutHandler[1], context)
+assert.equal(root.previewFailed, true)
+root.previewTarget = "shown"
+root.queuePreview(root.previewTarget)
+assert.equal(root.previewFailed, false)
